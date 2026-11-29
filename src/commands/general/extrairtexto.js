@@ -31,6 +31,7 @@ export default {
   if(!image)return ctx.reply('📸 Envie uma imagem com *'+ctx.config.prefix+'extrairtexto* na legenda ou responda a uma imagem com esse comando.');
   if(!['image/jpeg','image/png','image/webp'].includes(image.mimetype))return ctx.reply('⚠️ Use imagem JPG, PNG ou WEBP.');
   try{
+   await ctx.progress?.stage('🔎 Extraindo texto da imagem');
    const {default:sharp}=await import('sharp');
    const normalized=await sharp(image.buffer,{limitInputPixels:20000000}).rotate().resize({width:2200,withoutEnlargement:true}).png().toBuffer();
    let result;
@@ -40,7 +41,9 @@ export default {
     else throw error;
    }
    await ctx.reply(result?'📝 *TEXTO EXTRAÍDO*\n\n'+result.slice(0,3500)+(result.length>3500?'\n\n… texto limitado a 3500 caracteres.':''):'🔎 Não encontrei texto legível nessa imagem.');
+   if(result)ctx.progress?.success('✅ Texto extraído com sucesso!');else ctx.progress?.failure('🔎 Nenhum texto legível encontrado.');
   }catch(error){
+   ctx.progress?.failure();
    ctx.logger?.warn?.({message:error.message},'Falha na extração OCR');
    await ctx.reply(error.code==='ENOENT'?'⚠️ OCR não instalado. No Termux execute: *pkg install tesseract* e tente novamente.':'⚠️ Não consegui extrair o texto. Tente uma imagem mais nítida.');
   }
