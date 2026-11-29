@@ -1,3 +1,4 @@
+import { beginActivity, endActivity, activitySocket } from './activities.js';
 import { groupRoles } from './group.js';
 import { ownerState } from '../commands/owner/restored.js';
 import { extractText, parseCommand } from './parser.js';
@@ -76,14 +77,16 @@ export async function handleMessage(sock, msg, registry, config, logger, store, 
   if (command.ownerOnly && !owner) {
     logger.warn({ fromMe: !!msg.key.fromMe, senderDomain: sender.split('@')[1], accountDomain: sock.user?.id?.split('@')[1], alternatePresent: !!(group ? msg.key.participantAlt : msg.key.remoteJidAlt), phoneCandidates: phones.length, configuredOwners: config.owners.length, mappingAvailable: typeof sock.signalRepository?.lidMapping?.getPNForLID === 'function' }, 'Diagnostico de proprietario');
   }
-  if (!owner && !limiter.allow(sender)) { if (config.activityMonitor) activity(logger, 'rate-limited', { command: command.name }); return; }
+  if (command.name!=='stop' && !owner && !limiter.allow(sender)) { if (config.activityMonitor) activity(logger, 'rate-limited', { command: command.name }); return; }
   if (config.activityMonitor) activity(logger, 'command', { command: command.name, chatType: chatKind(chat), own: !!msg.key.fromMe });
   // Self-chat messages can be echoed with different LID/PN identifiers.
   // Avoid attaching a quoted context to messages sent to the same account.
   const selfChat = !group && !!msg.key.fromMe;
   const reply = async text => sock.sendMessage(chat, { text }, selfChat ? undefined : { quoted: msg });
   if (command.ownerOnly && !owner) { if (config.activityMonitor) activity(logger, 'denied', { command: command.name }); return reply('⛔ Comando exclusivo do proprietário.'); }
+  let job;
   try {
+    if(command.name==='stop')return await command.execute({sock,msg,chat,sender,args:parsed.args,reply,isOwner:owner,isBotAdmin:admin,config,registry,store,logger});
     const settings=await ownerState();
     if(!owner && (settings.enabled===false || settings.receive===false || settings.blockedCommands?.includes(command.name) || settings.blockedUsers?.includes(sender))) return;
     if(!owner && group && (settings.bannedGroups?.includes(chat)||settings.rentals?.[chat]<=Date.now()))return reply('⛔ Acesso do grupo suspenso. Consulte o proprietário.');
@@ -103,15 +106,19 @@ export async function handleMessage(sock, msg, registry, config, logger, store, 
       const mode=store.db.prepare("SELECT enabled FROM group_modes WHERE jid=? AND mode='modo-gamer'").get(chat);
       if(mode?.enabled===0)return reply('Modo gamer desativado neste grupo. Um administrador pode ativar com '+config.prefix+'modo-gamer 1.');
     }
+    if(['Pesquisa e Downloads','Ferramentas','Figurinhas'].includes(command.category))job=beginActivity(chat,command.name);
     if(command.category==='Pesquisa e Downloads') {
       const progress={play:'🎵 Procurando áudio...',video:'🎬 Procurando vídeo...',mp4:'🎬 Procurando vídeo...',ytdoc:'🎵 Preparando documento de áudio...',tomp3:'🎧 Extraindo áudio...',gitclone:'📦 Buscando repositório...',album:'💿 Buscando informações do álbum...',videopralink:'🔗 Preparando vídeo...',topmusicas:'🎵 Consultando catálogo musical...'};
       await reply(progress[command.name]||'🔎 Buscando informações e processando seu pedido...').catch(()=>{});
     }
-    await command.execute({ sock, msg, chat, sender, args: parsed.args, reply, isOwner: owner, isBotAdmin: admin, config, registry, store, logger });
+    job?.signal.throwIfAborted();
+    const guardedReply=job?async text=>{job.signal.throwIfAborted();return reply(text);}:reply;
+    await command.execute({ sock:job?activitySocket(sock,job.signal):sock, msg, chat, sender, args: parsed.args, reply:guardedReply, signal:job?.signal, isOwner: owner, isBotAdmin: admin, config, registry, store, logger });
     if (config.activityMonitor) activity(logger, 'command-completed', { command: command.name });
   } catch (error) {
+    if(job?.signal.aborted)return;
     logger.error({ err: error, command: command.name }, 'Falha no comando');
     if (config.activityMonitor) activity(logger, 'command-failed', { command: command.name });
     await reply('⚠️ Não consegui executar este comando.').catch(()=>logger.warn('Não foi possível enviar aviso de falha; conexão indisponível.'));
-  }
+  } finally {if(job)endActivity(chat,job);}
 }
