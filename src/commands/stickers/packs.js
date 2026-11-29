@@ -48,12 +48,15 @@ export const stickerPacks=packs.map(name=>({
   if(busy)return ctx.reply('Um pack está sendo enviado. Tente novamente depois.');
   busy=true;
   try{
+   await ctx.progress?.stage('🎨 Preparando figurinhas');
    const dir=join(process.cwd(),'assets','sticker-packs',name);
    const files=await readdir(dir,{withFileTypes:true}).catch(()=>[]);
    const choices=files.filter(f=>f.isFile()&&/^[a-zA-Z0-9_.-]+\.webp$/i.test(f.name));
    const ready=['anime','figurinhas'].includes(name)?[...await bundled()]:[];
    if(!choices.length&&!ready.length)await ctx.reply('Pack original não instalado. Enviando figurinhas temáticas geradas localmente.');
    for(let i=0;i<count;i++){
+    ctx.signal?.throwIfAborted();
+    await ctx.progress?.stage('📤 Enviando figurinha '+(i+1)+'/'+count);
     let sticker;
     if(choices.length){
      const p=join(dir,choices.splice(randomInt(choices.length),1)[0].name);
@@ -63,6 +66,7 @@ export const stickerPacks=packs.map(name=>({
     sticker??=await fallback(name);
     await ctx.sock.sendMessage(ctx.chat,{sticker},{quoted:ctx.msg});
    }
+   ctx.progress?.success('✅ '+count+' figurinha(s) enviada(s)!');
   }finally{busy=false;}
  }
 }));
