@@ -34,13 +34,18 @@ function source(ctx,kinds){
   const media=candidate[kind+'Message'];if(media)return {media,kind};
  }
 }
-async function run(args){
+async function run(args,signal){
  await new Promise((resolve,reject)=>{
+  signal?.throwIfAborted();
   const p=spawn('ffmpeg',args,{stdio:['ignore','ignore','pipe']});
+  const kill=()=>p.kill('SIGKILL');
+  signal?.addEventListener('abort',kill,{once:true});
+  if(signal?.aborted)kill();
   let err='';p.stderr.on('data',c=>{err=(err+c).slice(-500);});
   const timer=setTimeout(()=>p.kill('SIGKILL'),90000);
-  p.once('error',e=>{clearTimeout(timer);reject(e);});
-  p.once('close',code=>{clearTimeout(timer);code===0?resolve():reject(Error('FFmpeg falhou: '+err));});
+  const clean=()=>{clearTimeout(timer);signal?.removeEventListener('abort',kill);};
+  p.once('error',e=>{clean();reject(e);});
+  p.once('close',code=>{clean();if(signal?.aborted)return reject(signal.reason);code===0?resolve():reject(Error('FFmpeg falhou: '+err));});
  });
 }
 export const restoredMedia=specs.map(([name,aliases,kinds,ext,filters])=>({
@@ -54,18 +59,21 @@ export const restoredMedia=specs.map(([name,aliases,kinds,ext,filters])=>({
   if(busy)return ctx.reply('Conversão em andamento. Tente novamente depois.');
   busy=true;let dir;
   try{
+   await ctx.progress?.stage(ext==='webp'?'🎨 Criando figurinha':ext==='mp3'?'🎧 Processando áudio':'🎬 Convertendo mídia');
    dir=await mkdtemp(join(tmpdir(),'vizzabot-convert-'));
    const input=join(dir,'input'),output=join(dir,'output.'+ext);
    const stream=await downloadContentFromMessage(s.media,s.kind);
    const chunks=[];let size=0;
-   for await(const chunk of stream){size+=chunk.length;if(size>limit){stream.destroy?.();throw Error('Mídia grande');}chunks.push(chunk);}
+   for await(const chunk of stream){ctx.signal?.throwIfAborted();size+=chunk.length;if(size>limit){stream.destroy?.();throw Error('Mídia grande');}chunks.push(chunk);}
    await writeFile(input,Buffer.concat(chunks));
-   await run(['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-t',name==='figvideo'?'6':String(seconds),'-i',input,...filters,'-t',String(seconds),'-fs',String(LIMIT),'-y',output]);
+   await run(['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-t',name==='figvideo'?'6':String(seconds),'-i',input,...filters,'-t',String(seconds),'-fs',String(LIMIT),'-y',output],ctx.signal);
    const n=(await stat(output)).size;if(!n||n>=LIMIT)throw Error('Saída inválida');
    const buffer=await readFile(output);
    const payload=ext==='png'?{image:buffer}:ext==='webp'?{sticker:buffer}:ext==='mp3'?{audio:buffer,mimetype:'audio/mpeg'}:{video:buffer,mimetype:'video/mp4',gifPlayback:name==='togif'};
+   await ctx.progress?.stage('📤 Enviando mídia');
    await ctx.sock.sendMessage(ctx.chat,payload);
-  }catch(e){ctx.logger?.warn?.({command:name,message:e.message},'Conversão falhou');await ctx.reply('Não consegui converter. Verifique o FFmpeg e o formato da mídia.');}
+   ctx.progress?.success(ext==='webp'?'✅ Figurinha criada com sucesso!':'✅ Conversão concluída!');
+  }catch(e){ctx.progress?.failure();ctx.logger?.warn?.({command:name,message:e.message},'Conversão falhou');await ctx.reply('Não consegui converter. Verifique o FFmpeg e o formato da mídia.');}
   finally{try{if(dir)await rm(dir,{recursive:true,force:true});}finally{busy=false;}}
  }
 }));
@@ -121,28 +129,32 @@ restoredMedia.push({
   if(busy)return ctx.reply('Conversão em andamento. Tente novamente depois.');
   busy=true;let dir;
   try{
+   await ctx.progress?.stage('🎵 Criando figurinha com som');
    dir=await mkdtemp(join(tmpdir(),'vizzabot-ssom-'));
    const input=join(dir,'input'),output=join(dir,'sound.webp'),audioPath=join(dir,'sound.ogg');
    const stream=await downloadContentFromMessage(s.media,'video');
    const chunks=[];let size=0;
-   for await(const chunk of stream){size+=chunk.length;if(size>LIMIT){stream.destroy?.();throw Error('Mídia grande');}chunks.push(chunk);}
+   for await(const chunk of stream){ctx.signal?.throwIfAborted();size+=chunk.length;if(size>LIMIT){stream.destroy?.();throw Error('Mídia grande');}chunks.push(chunk);}
    await writeFile(input,Buffer.concat(chunks));
    const base=['-nostdin','-hide_banner','-loglevel','error','-threads','1','-protocol_whitelist','file,pipe','-i',input,'-t','5'];
    try{
-    await run([...base,'-map','0:a:0','-vn','-ac','1','-ar','48000','-c:a','libopus','-b:a','48k','-y',audioPath]);
-   }catch(e){return ctx.reply('Não consegui extrair o som. Use um vídeo com áudio e FFmpeg com suporte a Opus.');}
+    await run([...base,'-map','0:a:0','-vn','-ac','1','-ar','48000','-c:a','libopus','-b:a','48k','-y',audioPath],ctx.signal);
+   }catch(e){ctx.progress?.failure('❌ Falha ao extrair o som.');return ctx.reply('Não consegui extrair o som. Use um vídeo com áudio e FFmpeg com suporte a Opus.');}
    const sound=await readFile(audioPath);
    if(sound.length<100||sound.length>128*1024)throw Error('Áudio inválido');
    let visual;
    // Reduce frame rate and quality until the animated sticker fits 500 KB.
    for(const [fps,quality] of [[12,65],[10,45],[8,30],[6,18]]){
-    await run([...base,'-map','0:v:0','-an','-vf','fps='+fps+',scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000','-c:v','libwebp_anim','-lossless','0','-q:v',String(quality),'-loop','0','-y',output]);
+    await run([...base,'-map','0:v:0','-an','-vf','fps='+fps+',scale=512:512:force_original_aspect_ratio=decrease,format=rgba,pad=512:512:(ow-iw)/2:(oh-ih)/2:color=0x00000000','-c:v','libwebp_anim','-lossless','0','-q:v',String(quality),'-loop','0','-y',output],ctx.signal);
     const n=(await stat(output)).size;
     if(n>0&&n<=500*1024){visual=await readFile(output);break;}
    }
-   if(!visual)return ctx.reply('O vídeo ficou grande demais para uma figurinha. Tente um trecho mais simples.');
+   if(!visual){ctx.progress?.failure('❌ Figurinha acima do limite.');return ctx.reply('O vídeo ficou grande demais para uma figurinha. Tente um trecho mais simples.');}
+   await ctx.progress?.stage('📤 Enviando figurinha com som');
    await sendSoundSticker(ctx,visual,sound);
+   ctx.progress?.success('✅ Figurinha com som enviada!');
   }catch(e){
+   ctx.progress?.failure();
    ctx.logger?.warn?.({command:'ssom',errorType:e.name},'Falha ao criar figurinha sonora');
    await ctx.reply('Não consegui criar a figurinha com som. Verifique a versão do WhatsApp e os codecs WebP/Opus do FFmpeg.');
   }finally{try{if(dir)await rm(dir,{recursive:true,force:true});}finally{busy=false;}}
