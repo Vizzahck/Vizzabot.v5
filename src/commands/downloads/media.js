@@ -210,15 +210,47 @@ export function albumTracks(data,id,country){
  const tracks=rows.filter(x=>x?.wrapperType==='track'&&x.kind==='song'&&String(x.collectionId)===id&&/^\d{1,18}$/.test(String(x.trackId))&&typeof x.trackName==='string').sort((a,b)=>(Number(a.discNumber)||1)-(Number(b.discNumber)||1)||(Number(a.trackNumber)||0)-(Number(b.trackNumber)||0)).filter(x=>{const key=String(x.trackId);if(seen.has(key))return false;seen.add(key);return true;}).map(x=>({
   title:String(x.trackCensoredName||x.trackName).slice(0,150),
   artist:String(x.artistName||album.artistName||'Não informado').slice(0,100),
-  disc:Number(x.discNumber)||1,number:Number(x.trackNumber)||0,
+  disc:Number(x.discNumber)||1,number:Number(x.trackNumber)||0,duration:Number(x.trackTimeMillis)/1000||0,
   url:'https://music.apple.com/'+country.toLowerCase()+'/album/'+id+'?i='+String(x.trackId)
  }));
  return {title:String(album.collectionCensoredName||album.collectionName||'Álbum').slice(0,150),artist:String(album.artistName||'Não informado').slice(0,100),expected:Number(album.trackCount)||0,tracks};
 }
+
+const normalizedTrackText=s=>String(s||'').normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export function albumYouTubeQuery(track){
+ return (track.artist+' '+track.title+' official audio').replace(/\s+/g,' ').trim().slice(0,250);
+}
+export function matchingAlbumVideo(entries,track){
+ const title=normalizedTrackText(track.title),artist=normalizedTrackText(track.artist);
+ if(!title||!artist||artist==='nao informado')return null;
+ return (Array.isArray(entries)?entries:[]).find(e=>{
+  if(!e||!/^[A-Za-z0-9_-]{11}$/.test(e.id||''))return false;
+  const t=normalizedTrackText(e.title),channel=normalizedTrackText(e.channel||e.uploader);
+  const padded=' '+t+' ';
+  if(!padded.includes(' '+title+' '))return false;
+  if(!(' '+channel+' ').includes(' '+artist+' ')&&!padded.includes(' '+artist+' '))return false;
+  if(/\b(cover|karaoke|reaction|tutorial|letra|lyrics|sped up|slowed|remix|ao vivo|live)\b/.test(t)&&!/\b(cover|karaoke|reaction|tutorial|letra|lyrics|sped up|slowed|remix|ao vivo|live)\b/.test(title))return false;
+  if(track.duration>0&&Number(e.duration)>0&&Math.abs(Number(e.duration)-track.duration)>Math.max(12,track.duration*0.08))return false;
+  return true;
+ })||null;
+}
+export function reusableAlbumRecording(info){
+ return typeof info?.license==='string'&&/^Creative Commons Attribution(?: license)?(?: \(reuse allowed\))?$/i.test(info.license.trim())&&!(Number(info.age_limit)>0);
+}
+async function findAlbumVideo(track){
+ const q=albumYouTubeQuery(track);
+ const fallback='https://www.youtube.com/results?search_query='+encodeURIComponent(q);
+ try{
+  const raw=await run('yt-dlp',['--flat-playlist','--dump-single-json','--no-warnings','--','ytsearch5:'+q],{timeoutMs:30000});
+  const entry=matchingAlbumVideo(JSON.parse(raw).entries,track);
+  return entry?{url:'https://www.youtube.com/watch?v='+entry.id,matched:true}:{url:fallback,matched:false};
+ }catch{return {url:fallback,matched:false};}
+}
+
 const albumRequests=new Set();
 mediaCommands.push({
  name:'playalbum',aliases:['faixasalbum','albumtracks'],category:'Pesquisa e Downloads',
- description:'Lista faixas de álbum Apple Music em ordem, com links oficiais',
+ description:'Pesquisa as faixas de um álbum no YouTube; áudio quando a licença permite reutilização',
  async execute(ctx){
   const parsed=parseAlbumLink(ctx.args.join(' ').trim());
   if(!parsed)return ctx.reply('Uso: '+ctx.config.prefix+'playalbum https://music.apple.com/br/album/nome/123456789\nUse um link recebido de '+ctx.config.prefix+'album.');
@@ -232,11 +264,32 @@ mediaCommands.push({
    for await(const chunk of res.body){size+=chunk.length;if(size>2*1024*1024)throw Error('Resposta grande');parts.push(chunk);}
    const album=albumTracks(JSON.parse(Buffer.concat(parts).toString('utf8')),parsed.id,parsed.country);
    if(!album?.tracks.length)return ctx.reply('Nenhuma faixa encontrada para este álbum na região informada.');
-   await ctx.reply('💿 *'+album.title+'*\nArtista: '+album.artist+'\nFaixas encontradas: '+album.tracks.length+(album.expected?' de '+album.expected:'')+'\nLinks oficiais para ouvir no Apple Music.');
-   for(let start=0;start<album.tracks.length;start+=10){
-    const page=album.tracks.slice(start,start+10);
-    await ctx.reply(page.map((t,i)=>(start+i+1)+'. *'+t.title+'*\n'+t.artist+'\n'+t.url).join('\n\n'));
+   await ctx.reply('💿 *'+album.title+'*\nArtista: '+album.artist+'\nFaixas encontradas: '+album.tracks.length+(album.expected?' de '+album.expected:'')+'\nPesquisando as faixas no YouTube em ordem. Áudio apenas para gravações com licença de reutilização confirmada.');
+   let sent=0,linked=0,unmatched=0;
+   for(let i=0;i<album.tracks.length;i++){
+    const track=album.tracks[i];
+    const heading=(i+1)+'/'+album.tracks.length+' • '+track.title+'\n'+track.artist;
+    const result=await findAlbumVideo(track);
+    let dir;
+    try{
+     if(result.matched){
+      const info=await inspect(result.url);
+      const candidate={id:info.id,title:info.title,channel:info.channel,uploader:info.uploader,duration:info.duration};
+      if(matchingAlbumVideo([candidate],track)&&reusableAlbumRecording(info)){
+       dir=await mkdtemp(join(tmpdir(),'vizzabot-album-'));
+       const file=await download(result.url,'audio',dir);
+       await ctx.reply(heading+'\nFonte: '+result.url+'\nLicença: '+info.license);
+       await ctx.sock.sendMessage(ctx.chat,{audio:file.buffer,mimetype:'audio/mpeg',fileName:(track.title.replace(/[\\/:*?"<>|]/g,'').slice(0,80)||'faixa')+'.mp3'});
+       sent++;continue;
+      }
+     }
+    }catch{/* A failed track must not prevent the remaining tracks. */}
+    finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});}
+    if(!result.matched)unmatched++;
+    await ctx.reply(heading+'\n'+(result.matched?'Ouvir no YouTube: ':'Pesquisar no YouTube (correspondência não confirmada): ')+result.url);
+    linked++;
    }
+   await ctx.reply('✅ Consulta concluída.\nÁudios licenciados enviados: '+sent+'\nFaixas com links: '+linked+'\nSem correspondência confirmada: '+unmatched);
    if(album.expected>album.tracks.length)await ctx.reply('O catálogo retornou apenas parte das faixas. Consulte o álbum original para as demais.');
   }catch{await ctx.reply('Não consegui consultar as faixas agora. Confira o link e tente novamente.');}
   finally{albumRequests.delete(ctx.chat);}
