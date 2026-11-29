@@ -21,12 +21,13 @@ export function menuText(ctx,{category=null,title='CENTRAL DE COMANDOS'}={}){
 }
 export async function sendMenu(ctx,options={}){
  const settings=await ownerState();
- if(settings.menuLoading)await ctx.reply('⏳ Carregando menu...');
+ if(settings.menuLoading)await ctx.progress?.stage('📚 Carregando menu');
  const caption=menuText(ctx,options).replace('✦ V I Z Z A B O T ✦',()=>settings.menuTitle||'✦ V I Z Z A B O T ✦').replace('✦ *VIZZABOT V5* ✦',()=>settings.menuFooter||'✦ *VIZZABOT V5* ✦');
- if(settings.menuTextOnly)return ctx.reply(caption);
+ if(settings.menuTextOnly){await ctx.reply(caption);ctx.progress?.success('✅ Menu carregado!');return;}
  const url=process.env.MENU_LOGO_URL?.trim()||MENU_IMAGE;
  try{
   const opts=ctx.msg.key?.fromMe&&!ctx.chat.endsWith('@g.us')?undefined:{quoted:ctx.msg};
   await ctx.sock.sendMessage(ctx.chat,{image:settings.customMenuImage?await readFile('data/menu-custom.jpg'):{url},caption},opts);
  }catch(error){ctx.logger?.warn?.({err:error},'Imagem do menu indisponível');await ctx.reply(caption);}
+ ctx.progress?.success('✅ Menu carregado!');
 }
