@@ -36,6 +36,7 @@ export default {
       : null;
     if (!source) return ctx.reply('📸 Responda a uma foto com !s ou envie uma foto com !s na legenda.');
     if (source.message.imageMessage.fileLength && Number(source.message.imageMessage.fileLength) > MAX_BYTES) return ctx.reply('Imagem muito grande (máximo 8 MB).');
+    await ctx.progress?.stage('🎨 Criando figurinha');
     const buffer = await downloadMediaMessage(source, 'buffer', {}, { logger: ctx.logger, reuploadRequest: ctx.sock.updateMediaMessage });
     if (buffer.length > MAX_BYTES) return ctx.reply('Imagem muito grande (máximo 8 MB).');
     let webp;
@@ -45,9 +46,10 @@ export default {
     } catch (err) {
       ctx.logger.info({ err }, 'Sharp indisponível; tentando ffmpeg');
       try { webp = await ffmpegWebp(buffer); }
-      catch (error) { ctx.logger.warn({ err: error }, 'Falha ao gerar figurinha'); return ctx.reply('⚠️ Não consegui converter a foto. No Termux instale: pkg install ffmpeg -y'); }
+      catch (error) { ctx.progress?.failure();ctx.logger.warn({ err: error }, 'Falha ao gerar figurinha'); return ctx.reply('⚠️ Não consegui converter a foto. No Termux instale: pkg install ffmpeg -y'); }
     }
     await ctx.sock.sendMessage(ctx.chat, { sticker: webp }, { quoted: ctx.msg });
+    ctx.progress?.success('✅ Figurinha criada com sucesso!');
   }
 };
 
@@ -85,6 +87,7 @@ export const textStickerCommands=Array.from({length:6},(_,i)=>({
  const colors=['#ffffff','#ffcf44','#62e5ff','#ff92cb','#a4ff9e','#d4b5ff'];
  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512">'+lines.map((line,j)=>'<text x="256" y="'+(256+(j-(lines.length-1)/2)*size*1.15)+'" dominant-baseline="middle" text-anchor="middle" font-family="sans-serif" font-weight="bold" font-size="'+size+'" fill="'+colors[i]+'" stroke="#111111" stroke-width="3" paint-order="stroke">'+escape(line)+'</text>').join('')+'</svg>';
  if(animating)return ctx.reply('Outra figurinha animada está sendo gerada.');
- try{const sticker=await animateText(svg,colors,i);await ctx.sock.sendMessage(ctx.chat,{sticker});}catch{await ctx.reply('Não consegui animar o texto; enviando versão estática.');const sticker=await renderSvg(svg,'webp');await ctx.sock.sendMessage(ctx.chat,{sticker});}
+ await ctx.progress?.stage('🌈 Criando figurinha animada');
+ try{const sticker=await animateText(svg,colors,i);await ctx.sock.sendMessage(ctx.chat,{sticker});ctx.progress?.success('✅ Figurinha animada criada!');}catch{ctx.signal?.throwIfAborted();await ctx.progress?.stage('🎨 Criando versão estática');await ctx.reply('Não consegui animar o texto; enviando versão estática.');const sticker=await renderSvg(svg,'webp');await ctx.sock.sendMessage(ctx.chat,{sticker});ctx.progress?.success('✅ Figurinha estática criada!');}
  }
 }));
