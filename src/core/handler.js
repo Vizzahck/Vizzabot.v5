@@ -1,3 +1,4 @@
+import { createProgress } from './progress.js';
 import { beginActivity, endActivity, activitySocket } from './activities.js';
 import { groupRoles } from './group.js';
 import { ownerState } from '../commands/owner/restored.js';
@@ -84,7 +85,7 @@ export async function handleMessage(sock, msg, registry, config, logger, store, 
   const selfChat = !group && !!msg.key.fromMe;
   const reply = async text => sock.sendMessage(chat, { text }, selfChat ? undefined : { quoted: msg });
   if (command.ownerOnly && !owner) { if (config.activityMonitor) activity(logger, 'denied', { command: command.name }); return reply('⛔ Comando exclusivo do proprietário.'); }
-  let job;
+  let job, progress, failed=false;
   try {
     if(command.name==='stop')return await command.execute({sock,msg,chat,sender,args:parsed.args,reply,isOwner:owner,isBotAdmin:admin,config,registry,store,logger});
     const settings=await ownerState();
@@ -106,19 +107,24 @@ export async function handleMessage(sock, msg, registry, config, logger, store, 
       const mode=store.db.prepare("SELECT enabled FROM group_modes WHERE jid=? AND mode='modo-gamer'").get(chat);
       if(mode?.enabled===0)return reply('Modo gamer desativado neste grupo. Um administrador pode ativar com '+config.prefix+'modo-gamer 1.');
     }
-    if(['Pesquisa e Downloads','Ferramentas','Figurinhas'].includes(command.category))job=beginActivity(chat,command.name);
-    if(command.category==='Pesquisa e Downloads') {
-      const progress={play:'🎵 Procurando áudio...',video:'🎬 Procurando vídeo...',mp4:'🎬 Procurando vídeo...',ytdoc:'🎵 Preparando documento de áudio...',tomp3:'🎧 Extraindo áudio...',gitclone:'📦 Buscando repositório...',album:'💿 Buscando informações do álbum...',videopralink:'🔗 Preparando vídeo...',topmusicas:'🎵 Consultando catálogo musical...'};
-      await reply(progress[command.name]||'🔎 Buscando informações e processando seu pedido...').catch(()=>{});
+    if(['Pesquisa e Downloads','Ferramentas','Figurinhas','Premium','Menus'].includes(command.category)||command.name==='menu')job=beginActivity(chat,command.name);
+    progress=createProgress(sock,chat,{signal:job?.signal,options:selfChat?undefined:{quoted:msg}});
+    // Download searches use one animated status instead of an extra static reply.
+    if(command.category==='Pesquisa e Downloads'){
+      const labels={play:'🎵 Procurando áudio',video:'🎬 Procurando vídeo',mp4:'🎬 Procurando vídeo',ytdoc:'🎵 Preparando documento de áudio',tomp3:'🎧 Extraindo áudio',gitclone:'📦 Buscando repositório',album:'💿 Buscando informações do álbum',playalbum:'💿 Buscando faixas do álbum',videopralink:'🔗 Preparando vídeo',topmusicas:'🎵 Consultando catálogo musical',deezer:'🎵 Buscando músicas',qrcode:'🔳 Gerando QR Code'};
+      await progress.stage(labels[command.name]||'🔎 Buscando informações');
     }
     job?.signal.throwIfAborted();
     const guardedReply=job?async text=>{job.signal.throwIfAborted();return reply(text);}:reply;
-    await command.execute({ sock:job?activitySocket(sock,job.signal):sock, msg, chat, sender, args: parsed.args, reply:guardedReply, signal:job?.signal, isOwner: owner, isBotAdmin: admin, config, registry, store, logger });
+    await command.execute({ sock:job?activitySocket(sock,job.signal):sock, msg, chat, sender, args: parsed.args, reply:guardedReply, signal:job?.signal, progress, isOwner: owner, isBotAdmin: admin, config, registry, store, logger });
     if (config.activityMonitor) activity(logger, 'command-completed', { command: command.name });
   } catch (error) {
+    failed=true;
     if(job?.signal.aborted)return;
     logger.error({ err: error, command: command.name }, 'Falha no comando');
     if (config.activityMonitor) activity(logger, 'command-failed', { command: command.name });
     await reply('⚠️ Não consegui executar este comando.').catch(()=>logger.warn('Não foi possível enviar aviso de falha; conexão indisponível.'));
-  } finally {if(job)endActivity(chat,job);}
+  } finally {
+    try{await progress?.finish(failed);}finally{if(job)endActivity(chat,job);}
+  }
 }
