@@ -101,7 +101,7 @@ export const musicCatalogCommands=['deezer','album','topmusicas'].map(name=>({
     const date=typeof x.releaseDate==='string'?x.releaseDate.slice(0,10).split('-').reverse().join('/'):'Não informada';
     const genre=x.primaryGenreName||'Não informado';
     const details=name==='album'?'\nGênero: '+genre+'\nLançamento: '+date+'\nFaixas: '+(x.trackCount??'Não informado')+'\nDescrição: Álbum de '+artist+(x.primaryGenreName?' no gênero '+genre:'')+'. '+(x.trackCount?'Contém '+x.trackCount+' faixas.':'') : name==='deezer'?'\nÁlbum: '+(x.collectionName||'Não informado')+'\nGênero: '+genre+'\nLançamento: '+date:'';
-    return (i+1)+'. *'+title+'*\nArtista: '+artist+details+'\n'+(isHttpUrl(link)?link:'');
+    return (i+1)+'. *'+title+'*\nArtista: '+artist+details+'\n'+(isHttpUrl(link)?link:'')+(name==='album'&&parseAlbumLink(link)?'\nFaixas: '+ctx.config.prefix+'playalbum '+link:'');
    });
    if(name==='album'&&items[0]?.artworkUrl100&&isHttpUrl(items[0].artworkUrl100)){
     try{await ctx.sock.sendMessage(ctx.chat,{image:{url:items[0].artworkUrl100},caption:rows.join('\n\n')});return;}catch{}
@@ -190,5 +190,55 @@ finalDownloadCommands.push({
  const image=await QR.toBuffer(value,{type:'png',width:768,margin:4,errorCorrectionLevel:'M'});
  await ctx.sock.sendMessage(ctx.chat,{image,caption:'QR Code gerado. Confira o endereço antes de abrir: '+value});
  }catch{await ctx.reply('Não foi possível gerar o QR Code. Confira se as dependências estão instaladas.');}
+ }
+});
+
+export function parseAlbumLink(value){
+ if(typeof value!=='string'||value.length>500)return null;
+ try{
+  const u=new URL(value);
+  if(u.protocol!=='https:'||!['music.apple.com','itunes.apple.com'].includes(u.hostname)||u.username||u.password||u.port)return null;
+  const m=u.pathname.match(/^\/([a-z]{2})\/album\/(?:[^/]+\/)?(?:id)?(\d{1,18})\/?$/i);
+  return m?{country:m[1].toUpperCase(),id:m[2]}:null;
+ }catch{return null;}
+}
+export function albumTracks(data,id,country){
+ const rows=Array.isArray(data?.results)?data.results:[];
+ const album=rows.find(x=>x?.wrapperType==='collection'&&String(x.collectionId)===id);
+ if(!album)return null;
+ const seen=new Set();
+ const tracks=rows.filter(x=>x?.wrapperType==='track'&&x.kind==='song'&&String(x.collectionId)===id&&/^\d{1,18}$/.test(String(x.trackId))&&typeof x.trackName==='string').sort((a,b)=>(Number(a.discNumber)||1)-(Number(b.discNumber)||1)||(Number(a.trackNumber)||0)-(Number(b.trackNumber)||0)).filter(x=>{const key=String(x.trackId);if(seen.has(key))return false;seen.add(key);return true;}).map(x=>({
+  title:String(x.trackCensoredName||x.trackName).slice(0,150),
+  artist:String(x.artistName||album.artistName||'Não informado').slice(0,100),
+  disc:Number(x.discNumber)||1,number:Number(x.trackNumber)||0,
+  url:'https://music.apple.com/'+country.toLowerCase()+'/album/'+id+'?i='+String(x.trackId)
+ }));
+ return {title:String(album.collectionCensoredName||album.collectionName||'Álbum').slice(0,150),artist:String(album.artistName||'Não informado').slice(0,100),expected:Number(album.trackCount)||0,tracks};
+}
+const albumRequests=new Set();
+mediaCommands.push({
+ name:'playalbum',aliases:['faixasalbum','albumtracks'],category:'Pesquisa e Downloads',
+ description:'Lista faixas de álbum Apple Music em ordem, com links oficiais',
+ async execute(ctx){
+  const parsed=parseAlbumLink(ctx.args.join(' ').trim());
+  if(!parsed)return ctx.reply('Uso: '+ctx.config.prefix+'playalbum https://music.apple.com/br/album/nome/123456789\nUse um link recebido de '+ctx.config.prefix+'album.');
+  if(albumRequests.has(ctx.chat)||albumRequests.size>=4)return ctx.reply('Consulta de álbum em andamento. Tente novamente depois.');
+  albumRequests.add(ctx.chat);
+  try{
+   const url='https://itunes.apple.com/lookup?'+new URLSearchParams({id:parsed.id,country:parsed.country,entity:'song',limit:'200'});
+   const res=await fetch(url,{signal:AbortSignal.timeout(15000),redirect:'error'});
+   if(!res.ok||!res.body)throw Error('Catálogo indisponível');
+   let size=0;const parts=[];
+   for await(const chunk of res.body){size+=chunk.length;if(size>2*1024*1024)throw Error('Resposta grande');parts.push(chunk);}
+   const album=albumTracks(JSON.parse(Buffer.concat(parts).toString('utf8')),parsed.id,parsed.country);
+   if(!album?.tracks.length)return ctx.reply('Nenhuma faixa encontrada para este álbum na região informada.');
+   await ctx.reply('💿 *'+album.title+'*\nArtista: '+album.artist+'\nFaixas encontradas: '+album.tracks.length+(album.expected?' de '+album.expected:'')+'\nLinks oficiais para ouvir no Apple Music.');
+   for(let start=0;start<album.tracks.length;start+=10){
+    const page=album.tracks.slice(start,start+10);
+    await ctx.reply(page.map((t,i)=>(start+i+1)+'. *'+t.title+'*\n'+t.artist+'\n'+t.url).join('\n\n'));
+   }
+   if(album.expected>album.tracks.length)await ctx.reply('O catálogo retornou apenas parte das faixas. Consulte o álbum original para as demais.');
+  }catch{await ctx.reply('Não consegui consultar as faixas agora. Confira o link e tente novamente.');}
+  finally{albumRequests.delete(ctx.chat);}
  }
 });
