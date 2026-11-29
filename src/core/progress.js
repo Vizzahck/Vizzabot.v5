@@ -22,13 +22,15 @@ export function createProgress(sock,chat,{signal,intervalMs=2500,maxEdits=120,op
   },intervalMs);
   timer.unref?.();
  }
- const stop=()=>clear();
- signal?.addEventListener('abort',stop,{once:true});
- return {
+ let finishing;
+ const stop=()=>{clear();void api.finish();};
+ const api={
   async stage(label){
    if(closed||signal?.aborted)return;
-   base=String(label).trim().replace(/[.…]+$/u,'');
-   if(!base)return;
+   const next=String(label).trim().replace(/[.…]+$/u,'');
+   if(!next)return;
+   if(base!==next)dots=1;
+   base=next;
    if(started)return;
    started=true;
    await enqueue(async()=>{
@@ -42,15 +44,21 @@ export function createProgress(sock,chat,{signal,intervalMs=2500,maxEdits=120,op
   },
   success(text='✅ Concluído com sucesso!'){outcome=text;},
   failure(text='❌ Não foi possível concluir.'){outcome=text;},
-  async finish(error=false){
-   if(closed)return;
+  finish(error=false){
+   if(finishing)return finishing;
    closed=true;clear();signal?.removeEventListener('abort',stop);
-   await pending;
-   if(!key)return;
-   const final=signal?.aborted?'🛑 Atividade cancelada.':error?'❌ Não foi possível concluir.':outcome||'ℹ️ Processamento encerrado. Confira a resposta.';
-   if(!await sendEdit(final)){
-    try{await sock.sendMessage(chat,{text:final});}catch{}
-   }
+   finishing=(async()=>{
+    await pending;
+    if(!key)return;
+    const final=signal?.aborted?'🛑 Atividade cancelada.':error?'❌ Não foi possível concluir.':outcome||'ℹ️ Processamento encerrado. Confira a resposta.';
+    if(!await sendEdit(final)){
+     try{await sock.sendMessage(chat,{text:final});}catch{}
+    }
+   })();
+   return finishing;
   }
  };
+ signal?.addEventListener('abort',stop,{once:true});
+ if(signal?.aborted)stop();
+ return api;
 }
