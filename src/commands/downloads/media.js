@@ -61,6 +61,7 @@ export const mediaCommands=['play','video','mp4','ytdoc'].map(kind=>({
   try{
    const target=queryTarget(search);
    const info=await inspect(target,ctx.signal);
+   await ctx.progress?.stage(kind==='play'||kind==='ytdoc'?'✅ Áudio encontrado • preparando arquivo':'✅ Vídeo encontrado • preparando arquivo');
    const url=info.webpage_url&&isHttpUrl(info.webpage_url)?info.webpage_url:target;
    const caption=formatInfo(info)+(kind==='mp4'?'\n📝 *Descrição:* '+String(info.description||'Não informada').slice(0,650):'');
    // Self-chat replies should not quote messages from the same account.
@@ -70,9 +71,11 @@ export const mediaCommands=['play','video','mp4','ytdoc'].map(kind=>({
    }else if(kind==='play')await ctx.reply(caption);
    dir=await mkdtemp(join(tmpdir(),'vizzabot-media-'));
    const file=await download(url,['play','ytdoc'].includes(kind)?'audio':'video',dir,ctx.signal);
+   await ctx.progress?.stage('📤 Enviando '+(['play','ytdoc'].includes(kind)?'áudio':'vídeo'));
    if(kind==='play')await ctx.sock.sendMessage(ctx.chat,{audio:file.buffer,mimetype:'audio/mpeg',fileName:(String(info.title||'audio').replace(/[\\\\/:*?\"<>|]/g,'').slice(0,80)||'audio')+'.mp3'},sendOptions);
    else if(kind==='ytdoc')await ctx.sock.sendMessage(ctx.chat,{document:file.buffer,mimetype:'audio/mpeg',fileName:'audio.mp3',caption},sendOptions);
    else await ctx.sock.sendMessage(ctx.chat,{video:file.buffer,mimetype:'video/mp4',caption},sendOptions);
+   ctx.progress?.success(['play','ytdoc'].includes(kind)?'✅ Áudio enviado com sucesso!':'✅ Vídeo enviado com sucesso!');
   }catch(error){const detail=String(error.message||'').replace(/https?:\/\/\S+/g,'[URL]').slice(-400);ctx.logger.warn({command:kind},'Falha no download: '+detail);throw error;}
   finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});}
  }
@@ -82,6 +85,7 @@ mediaCommands.push({name:'buscarletra',aliases:[],category:'Pesquisa e Downloads
  if(!q||q.length>200)return ctx.reply('Uso: '+ctx.config.prefix+'buscarletra música artista');
  const query=encodeURIComponent(q+' letra');
  await ctx.reply('🎵 Busca de letra: '+q+'\nhttps://www.google.com/search?q='+query+'%20site%3Aletras.mus.br\nhttps://www.google.com/search?q='+query+'%20site%3Agenius.com');
+ ctx.progress?.success('✅ Links de pesquisa preparados!');
 }});
 mediaCommands.push({name:'ytsearch',aliases:[],category:'Pesquisa e Downloads',description:'Pesquisa cinco vídeos no YouTube sem baixar',async execute(ctx){
  const q=ctx.args.join(' ').trim();
@@ -91,7 +95,8 @@ mediaCommands.push({name:'ytsearch',aliases:[],category:'Pesquisa e Downloads',d
  const entries=JSON.parse(raw).entries||[];
  const results=entries.filter(e=>e&&/^[A-Za-z0-9_-]{11}$/.test(e.id||'')).slice(0,5);
  await ctx.reply(results.length?results.map((e,i)=>(i+1)+'. '+String(e.title||'Sem título').slice(0,150)+'\nCanal: '+String(e.channel||e.uploader||'Não informado').slice(0,100)+'\nhttps://www.youtube.com/watch?v='+e.id).join('\n\n'):'Nenhum resultado.');
- }catch{await ctx.reply('Pesquisa indisponível. Verifique o yt-dlp e a conexão.');}
+ if(results.length)ctx.progress?.success('✅ Vídeos encontrados com sucesso!');else ctx.progress?.failure('🔎 Nenhum vídeo encontrado.');
+ }catch{ctx.progress?.failure();await ctx.reply('Pesquisa indisponível. Verifique o yt-dlp e a conexão.');}
 }});
 
 export const musicCatalogCommands=['deezer','album','topmusicas'].map(name=>({
@@ -119,10 +124,11 @@ export const musicCatalogCommands=['deezer','album','topmusicas'].map(name=>({
     return (i+1)+'. *'+title+'*\nArtista: '+artist+details+'\n'+(isHttpUrl(link)?link:'')+(name==='album'&&parseAlbumLink(link)?'\nFaixas: '+ctx.config.prefix+'playalbum '+link:'');
    });
    if(name==='album'&&items[0]?.artworkUrl100&&isHttpUrl(items[0].artworkUrl100)){
-    try{await ctx.sock.sendMessage(ctx.chat,{image:{url:items[0].artworkUrl100},caption:rows.join('\n\n')});return;}catch{}
+    try{await ctx.sock.sendMessage(ctx.chat,{image:{url:items[0].artworkUrl100},caption:rows.join('\n\n')});ctx.progress?.success('✅ Álbuns encontrados com sucesso!');return;}catch{}
    }
    await ctx.reply(rows.length?rows.join('\n\n'):'Nenhum resultado encontrado.');
-  }catch{await ctx.reply('Catálogo temporariamente indisponível.');}
+   if(rows.length)ctx.progress?.success('✅ Resultados encontrados com sucesso!');else ctx.progress?.failure('🔎 Nenhum resultado encontrado.');
+  }catch{ctx.progress?.failure();await ctx.reply('Catálogo temporariamente indisponível.');}
  }
 }));
 
@@ -143,8 +149,10 @@ export const repositoryCommands=[{
  if(!zip.ok||!zip.body)throw Error('ZIP HTTP '+zip.status);
  const reader=zip.body.getReader();let size=0;const chunks=[];
  try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.byteLength;if(size>MAX_BYTES)throw Error('ZIP maior que 45 MB');chunks.push(Buffer.from(value));}}finally{await reader.cancel().catch(()=>{});}
+ await ctx.progress?.stage('📤 Enviando repositório');
  await ctx.sock.sendMessage(ctx.chat,{document:Buffer.concat(chunks),mimetype:'application/zip',fileName:repo+'.zip'});
- }catch(e){ctx.logger?.warn?.({message:e.message},'Falha gitclone');await ctx.reply('Não consegui obter o ZIP público: '+(/^(GitHub HTTP|ZIP HTTP|ZIP maior)/.test(e.message)?e.message:'falha de conexão ou envio')+'.');}
+ ctx.progress?.success('✅ Repositório enviado com sucesso!');
+ }catch(e){ctx.progress?.failure();ctx.logger?.warn?.({message:e.message},'Falha gitclone');await ctx.reply('Não consegui obter o ZIP público: '+(/^(GitHub HTTP|ZIP HTTP|ZIP maior)/.test(e.message)?e.message:'falha de conexão ou envio')+'.');}
  }
 }];
 
@@ -159,13 +167,15 @@ export const instagramImageCommands=['ig-img','ig-image','insta-imagem'].map(nam
  dir=await mkdtemp(join(tmpdir(),'vizzabot-ig-'));
  await run('gallery-dl',['--ignore-config','--no-input','--range','1-5','-D',dir,'https://www.instagram.com/p/'+match[1]+'/'],{timeoutMs:60000});
  const files=(await readdir(dir)).filter(n=>/\.(jpg|jpeg|png)$/i.test(n)).slice(0,5);
- if(!files.length)return ctx.reply('Nenhuma imagem disponível nessa publicação.');
+ if(!files.length){ctx.progress?.failure('🔎 Nenhuma imagem encontrada.');return ctx.reply('Nenhuma imagem disponível nessa publicação.');}
+ let sent=0;
  for(const name of files){
  const file=join(dir,name);
  if((await stat(file)).size>8*1024*1024)continue;
- await ctx.sock.sendMessage(ctx.chat,{image:await readFile(file)});
+ await ctx.sock.sendMessage(ctx.chat,{image:await readFile(file)});sent++;
  }
- }catch{await ctx.reply('Não foi possível obter imagens públicas. Confira se gallery-dl está instalado e se a publicação está acessível sem login.');}
+ if(sent)ctx.progress?.success('✅ '+sent+' imagem(ns) enviada(s)!');else ctx.progress?.failure('❌ Nenhuma imagem dentro do limite.');
+ }catch{ctx.progress?.failure();await ctx.reply('Não foi possível obter imagens públicas. Confira se gallery-dl está instalado e se a publicação está acessível sem login.');}
  finally{if(dir)await rm(dir,{recursive:true,force:true}).catch(()=>{});}
  }
 }));
@@ -189,7 +199,8 @@ export const finalDownloadCommands=[{
  const url=(await res.text()).trim();
  if(!res.ok||!/^https:\/\/files\.catbox\.moe\/[A-Za-z0-9._-]+$/.test(url))throw Error('Upload recusado');
  await ctx.reply('Link público: '+url);
- }catch{await ctx.reply('Não foi possível hospedar o vídeo.');}
+ ctx.progress?.success('✅ Link gerado com sucesso!');
+ }catch{ctx.progress?.failure();await ctx.reply('Não foi possível hospedar o vídeo.');}
  }
 }];
 
@@ -204,7 +215,8 @@ finalDownloadCommands.push({
  const {default:QR}=await import('qrcode');
  const image=await QR.toBuffer(value,{type:'png',width:768,margin:4,errorCorrectionLevel:'M'});
  await ctx.sock.sendMessage(ctx.chat,{image,caption:'QR Code gerado. Confira o endereço antes de abrir: '+value});
- }catch{await ctx.reply('Não foi possível gerar o QR Code. Confira se as dependências estão instaladas.');}
+ ctx.progress?.success('✅ QR Code gerado com sucesso!');
+ }catch{ctx.progress?.failure();await ctx.reply('Não foi possível gerar o QR Code. Confira se as dependências estão instaladas.');}
  }
 });
 
@@ -278,12 +290,13 @@ mediaCommands.push({
    let size=0;const parts=[];
    for await(const chunk of res.body){size+=chunk.length;if(size>2*1024*1024)throw Error('Resposta grande');parts.push(chunk);}
    const album=albumTracks(JSON.parse(Buffer.concat(parts).toString('utf8')),parsed.id,parsed.country);
-   if(!album?.tracks.length)return ctx.reply('Nenhuma faixa encontrada para este álbum na região informada.');
+   if(!album?.tracks.length){ctx.progress?.failure('🔎 Nenhuma faixa encontrada.');return ctx.reply('Nenhuma faixa encontrada para este álbum na região informada.');}
    await ctx.reply('💿 *'+album.title+'*\nArtista: '+album.artist+'\nFaixas encontradas: '+album.tracks.length+(album.expected?' de '+album.expected:'')+'\nPesquisando as faixas no YouTube em ordem. Áudio apenas para gravações com licença de reutilização confirmada.');
    let sent=0,linked=0,unmatched=0;
    for(let i=0;i<album.tracks.length;i++){
     ctx.signal?.throwIfAborted();
     const track=album.tracks[i];
+    await ctx.progress?.stage('💿 Processando faixa '+(i+1)+'/'+album.tracks.length);
     const heading=(i+1)+'/'+album.tracks.length+' • '+track.title+'\n'+track.artist;
     const result=await findAlbumVideo(track,ctx.signal);
     let dir;
@@ -306,8 +319,9 @@ mediaCommands.push({
     linked++;
    }
    await ctx.reply('✅ Consulta concluída.\nÁudios licenciados enviados: '+sent+'\nFaixas com links: '+linked+'\nSem correspondência confirmada: '+unmatched);
+   ctx.progress?.success('✅ Álbum processado: '+(sent+linked)+'/'+album.tracks.length+' faixas!');
    if(album.expected>album.tracks.length)await ctx.reply('O catálogo retornou apenas parte das faixas. Consulte o álbum original para as demais.');
-  }catch{if(!ctx.signal?.aborted)await ctx.reply('Não consegui consultar as faixas agora. Confira o link e tente novamente.');}
+  }catch{ctx.progress?.failure();if(!ctx.signal?.aborted)await ctx.reply('Não consegui consultar as faixas agora. Confira o link e tente novamente.');}
   finally{albumRequests.delete(ctx.chat);}
  }
 });
