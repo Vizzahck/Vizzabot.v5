@@ -46,7 +46,7 @@ export default {
   try{
    try{await Promise.all([access(cli),access(model)]);}catch{return await ctx.reply('Reconhecimento de voz ainda não instalado. No Termux, na pasta do bot, execute bash termux/install-whisper.sh uma vez.');}
    ctx.signal?.throwIfAborted();
-   await ctx.reply('🎙️ Transcrevendo localmente. Áudios longos podem demorar. Limite de processamento: primeiros 3 minutos.');
+   await ctx.progress?.stage('🎙️ Preparando áudio para transcrição');
    dir=await mkdtemp(join(tmpdir(),'vizzabot-stt-'));
    const input=join(dir,'input.media'),wav=join(dir,'audio.wav'),out=join(dir,'transcricao');
    const stream=await downloadContentFromMessage(source.media,source.kind);
@@ -59,14 +59,17 @@ export default {
    ctx.signal?.throwIfAborted();
    await writeFile(input,Buffer.concat(chunks));
    await run('ffmpeg',['-nostdin','-hide_banner','-loglevel','error','-y','-i',input,'-map','0:a:0','-vn','-t',String(MAX_SECONDS),'-ar','16000','-ac','1','-c:a','pcm_s16le',wav],ctx.signal,60000);
+   await ctx.progress?.stage('📝 Transcrevendo fala');
    await run(cli,['-m',model,'-f',wav,'-l',lang,'-t','2','-ng','-otxt','-of',out],ctx.signal,600000);
    const file=out+'.txt';
    if((await stat(file)).size>128*1024)throw Error('Transcrição grande');
    const result=(await readFile(file,'utf8')).trim();
-   if(!result)return ctx.reply('Não identifiquei fala compreensível.');
-   if(result.length<=3500)return ctx.reply('📝 *TRANSCRIÇÃO AUTOMÁTICA*\n\n'+result+'\n\nPode conter erros de reconhecimento.');
+   if(!result){ctx.progress?.failure('🔎 Nenhuma fala compreensível identificada.');return ctx.reply('Não identifiquei fala compreensível.');}
+   if(result.length<=3500){await ctx.reply('📝 *TRANSCRIÇÃO AUTOMÁTICA*\n\n'+result+'\n\nPode conter erros de reconhecimento.');ctx.progress?.success('✅ Transcrição concluída!');return;}
    await ctx.sock.sendMessage(ctx.chat,{document:Buffer.from(result,'utf8'),mimetype:'text/plain',fileName:'transcricao.txt',caption:'Transcrição automática. Pode conter erros de reconhecimento.'});
+   ctx.progress?.success('✅ Transcrição concluída!');
   }catch{
+   ctx.progress?.failure('❌ Falha na transcrição.');
    if(!ctx.signal?.aborted)await ctx.reply('Não consegui transcrever. Verifique se a mídia tem áudio, se o Whisper está instalado e se há memória disponível.');
   }finally{try{if(dir)await rm(dir,{recursive:true,force:true});}finally{busy=false;}}
  }
