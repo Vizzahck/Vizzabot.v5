@@ -35,6 +35,7 @@ async function speak(c){
  if(speechBusy)return c.reply('Outra conversão de voz em andamento.');
  speechBusy=true;let dir;
  try{
+  await c.progress?.stage('🎙️ Gerando mensagem de voz');
   dir=await mkdtemp(join(tmpdir(),'vizza-tts-'));
   const wav=join(dir,'speech.wav'),ogg=join(dir,'speech.ogg');
   await run('espeak-ng',['-v',lang,'-s','155','-w',wav,'--stdin'],value);
@@ -42,7 +43,8 @@ async function speak(c){
   const audio=await readFile(ogg);
   if(!audio.length||audio.length>1024*1024)throw Error('Saída inválida');
   await c.sock.sendMessage(c.chat,{audio,mimetype:'audio/ogg; codecs=opus',ptt:true},{quoted:c.msg});
- }catch{await c.reply('Não consegui sintetizar a voz. No Termux, confira a instalação do espeak-ng e do FFmpeg.');}
+  c.progress?.success('✅ Voz gerada com sucesso!');
+ }catch{c.progress?.failure();await c.reply('Não consegui sintetizar a voz. No Termux, confira a instalação do espeak-ng e do FFmpeg.');}
  finally{try{if(dir)await rm(dir,{recursive:true,force:true});}finally{speechBusy=false;}}
 }
 const advice=[
@@ -63,10 +65,12 @@ export const restoredTools=[
   const message=parts[1];
   if(parts.length!==3||!Object.hasOwn(languages,from)||!Object.hasOwn(languages,to)||from===to||!message||Buffer.byteLength(message)>450)return c.reply('Informe idiomas diferentes e até 450 bytes de texto. Exemplo: '+c.config.prefix+'traduzir en pt | hello | confirmar');
   try{
+   await c.progress?.stage('🌐 Traduzindo texto');
    const data=await getJson('https://api.mymemory.translated.net/get?'+new URLSearchParams({q:message,langpair:from+'|'+to}),128*1024);
    if(Number(data.responseStatus)!==200||typeof data.responseData?.translatedText!=='string')throw Error('Tradução indisponível');
    await c.reply('🌐 Tradução (MyMemory):\n'+decode(data.responseData.translatedText).slice(0,1500));
-  }catch{await c.reply('Serviço de tradução temporariamente indisponível.');}
+   c.progress?.success('✅ Tradução concluída!');
+  }catch{c.progress?.failure();await c.reply('Serviço de tradução temporariamente indisponível.');}
  }),
  cmd('livro',[],'Pesquisa livros no catálogo Open Library',async c=>{
   const q=text(c);if(!q||q.length>150)return c.reply('Uso: '+c.config.prefix+'livro título ou autor');
@@ -74,7 +78,8 @@ export const restoredTools=[
    const data=await getJson('https://openlibrary.org/search.json?'+new URLSearchParams({q,limit:'5',fields:'key,title,author_name,first_publish_year'}));
    const found=(data.docs||[]).filter(d=>typeof d.title==='string'&&/^\/works\/OL\d+W$/.test(d.key||'')).slice(0,5);
    await c.reply(found.length?'📚 Livros encontrados:\n\n'+found.map((d,i)=>(i+1)+'. '+d.title.slice(0,200)+'\n'+(d.author_name||[]).slice(0,2).join(', ')+' • '+(d.first_publish_year||'Ano não informado')+'\nhttps://openlibrary.org'+d.key).join('\n\n'):'Nenhum livro encontrado.');
-  }catch{await c.reply('Catálogo indisponível no momento.');}
+   if(found.length)c.progress?.success('✅ Livros encontrados!');else c.progress?.failure('🔎 Nenhum livro encontrado.');
+  }catch{c.progress?.failure();await c.reply('Catálogo indisponível no momento.');}
  },'Pesquisa e Downloads'),
  cmd('noticias',['getnoticias'],'Pesquisa manchetes recentes em português',async c=>{
   const q=text(c);if(!q||q.length>120)return c.reply('Uso: '+c.config.prefix+'noticias assunto');
@@ -89,7 +94,8 @@ export const restoredTools=[
     if(items.length===5)break;
    }
    await c.reply(items.length?'📰 Manchetes — '+q+'\n\n'+items.join('\n\n'):'Nenhuma manchete encontrada.');
-  }catch{await c.reply('Não consegui consultar as notícias agora.');}
+   if(items.length)c.progress?.success('✅ Notícias encontradas!');else c.progress?.failure('🔎 Nenhuma notícia encontrada.');
+  }catch{c.progress?.failure();await c.reply('Não consegui consultar as notícias agora.');}
  },'Pesquisa e Downloads'),
  cmd('imgsearch',['pinterest'],'Busca referências visuais em sites públicos',async c=>{
   const q=text(c);if(!q||q.length>120)return c.reply('Uso: '+c.config.prefix+'imgsearch tema');
