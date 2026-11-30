@@ -117,6 +117,7 @@ export async function handleMessage(sock, msg, registry, config, logger, store, 
     job?.signal.throwIfAborted();
     const guardedReply=job?async text=>{job.signal.throwIfAborted();return reply(text);}:reply;
     await command.execute({ sock:job?activitySocket(sock,job.signal):sock, msg, chat, sender, args: parsed.args, reply:guardedReply, signal:job?.signal, progress, isOwner: owner, isBotAdmin: admin, config, registry, store, logger });
+    if(typeof process.send==='function'&&process.connected&&process.env.VIZZABOT_CONTROL_METRICS==='1'&&!job?.signal.aborted){try{process.send({type:'vizzabot-control-command'},()=>{});}catch{}}
     if (config.activityMonitor) activity(logger, 'command-completed', { command: command.name });
   } catch (error) {
     failed=true;
