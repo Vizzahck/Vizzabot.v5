@@ -29,6 +29,17 @@ let stopping = false;
 let pairingNumber;
 let pairingAttempt = 0;
 let pairingSessionFailed = false;
+
+function reportControlState(status,sock){
+ if(typeof process.send!=='function'||!process.connected||process.env.VIZZABOT_CONTROL_METRICS!=='1')return;
+ let suffix=null;
+ if(process.env.VIZZABOT_CONTROL_SHARE_SUFFIX==='1'&&status==='connected'){
+  const jid=[sock?.user?.phoneNumber,sock?.user?.id].find(x=>typeof x==='string'&&/^\d+(?::\d+)?@s\.whatsapp\.net$/.test(x));
+  if(jid)suffix=jid.split('@')[0].split(':')[0].slice(-4);
+ }
+ try{process.send({type:'vizzabot-control-state',status,suffix},()=>{});}catch{}
+}
+
 async function connect() {
   if (stopping) return;
   const { state, saveCreds } = await useMultiFileAuthState('./sessions/whatsapp');
@@ -38,6 +49,7 @@ async function connect() {
   }
   const sock = makeWASocket({ auth: state, logger, markOnlineOnConnect: false, connectTimeoutMs: 60000, defaultQueryTimeoutMs: 90000, keepAliveIntervalMs: 25000, retryRequestDelayMs: 500, maxMsgRetryCount: 5, getMessage: async key => messageCache.get((key.remoteJid||'')+':'+(key.id||'')) });
   currentSocket = sock;
+  reportControlState('connecting',sock);
   const sentIds = trackOutgoingMessages(sock);
   let inboundCount = 0;
   let decryptedCount = 0;
@@ -93,6 +105,7 @@ async function connect() {
       })();
     }
     if (connection === 'open') {
+      reportControlState('connected',sock);
       reconnectAttempts = 0;
       pairingSessionFailed = false;
       if (pairingCodeShown) console.log('WhatsApp vinculado com sucesso.');
@@ -101,6 +114,7 @@ async function connect() {
       setTimeout(() => { if (currentSocket !== sock || stopping) return; logger.info({ inboundCount, decryptedCount }, `Diagnóstico: ${inboundCount} recebidas, ${decryptedCount} descriptografadas`); }, 30000).unref?.();
     }
     if (connection === 'close' && !stopping) {
+      reportControlState('disconnected',sock);
       currentSocket = undefined;
       const status = lastDisconnect?.error?.output?.statusCode;
       if (status === DisconnectReason.loggedOut || status === DisconnectReason.badSession) {
