@@ -107,7 +107,7 @@ export async function handleMessage(sock, msg, registry, config, logger, store, 
       const mode=store.db.prepare("SELECT enabled FROM group_modes WHERE jid=? AND mode='modo-gamer'").get(chat);
       if(mode?.enabled===0)return reply('Modo gamer desativado neste grupo. Um administrador pode ativar com '+config.prefix+'modo-gamer 1.');
     }
-    if(['Pesquisa e Downloads','Ferramentas','Figurinhas','Premium','Menus'].includes(command.category)||command.name==='menu')job=beginActivity(chat,command.name);
+    if(['Pesquisa e Downloads','Ferramentas','Figurinhas','Premium','Menus','Minecraft'].includes(command.category)||command.name==='menu')job=beginActivity(chat,command.name);
     progress=createProgress(sock,chat,{signal:job?.signal,options:selfChat?undefined:{quoted:msg}});
     // Download searches use one animated status instead of an extra static reply.
     if(command.category==='Pesquisa e Downloads'){
