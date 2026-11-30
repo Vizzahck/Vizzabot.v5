@@ -108,7 +108,8 @@ function detailRow(html,url,source,kind){
   if(!tags[TYPES[kind].mcp]?.test(type))return null;
  }
  const desc=meta(html,'og:description')||meta(html,'description');
- return {source,title:title.slice(0,150),edition:source==='MCPEDL'||url.includes('/minecraft-bedrock/')?'Bedrock':'Java',type:source==='CurseForge'?type:TYPES[kind].label,description:desc.slice(0,360),versions:supportedVersions(html),url};
+ const latest=html.match(/(?:Latest Files|Latest release)[\s\S]{0,3000}?>([^<>]{1,150}\.(?:mcaddon|mcpack|mcworld|jar|zip))</i)?.[1];
+ return {source,title:title.slice(0,150),edition:source==='MCPEDL'||url.includes('/minecraft-bedrock/')?'Bedrock':'Java',type:source==='CurseForge'?type:TYPES[kind].label,description:desc.slice(0,360),versions:supportedVersions(html),release:latest?clean(latest).slice(0,150):'',url};
 }
 function classAllowed(url,kind){
  if(kind==='all')return true;
@@ -185,9 +186,10 @@ async function curseforgeSearch(query,kind,edition,signal){
     const versions=versionList([...(item.latestFilesIndexes||[]).map(f=>f.gameVersion),...(item.latestFiles||[]).flatMap(f=>f.gameVersions||[])]);
     if(query.version&&!versions.includes(query.version))continue;
     const type=url.split('/')[4],title=clean(item.name).slice(0,150),description=clean(item.summary).slice(0,360);
+    const file=(Array.isArray(item.latestFiles)?item.latestFiles:[]).filter(f=>!query.version||(f.gameVersions||[]).includes(query.version)).sort((a,b)=>String(b.fileDate||'').localeCompare(String(a.fileDate||'')))[0];
     if(kind==='shader'&&edition==='bedrock'&&!/shader|render|visual/i.test(title+' '+description))continue;
     if(!title)continue;
-    rows.push({source:'CurseForge',title,edition:edition==='bedrock'?'Bedrock':'Java',type,description,versions,url});
+    rows.push({source:'CurseForge',title,edition:edition==='bedrock'?'Bedrock':'Java',type,description,versions,release:clean(file?.displayName||file?.fileName).slice(0,150),url});
     if(rows.length>=3)break;
    }
    if(rows.length)return {rows,search:cfSearchUrl(edition,query.q,kind,query.version),limited:false};
@@ -212,7 +214,7 @@ async function modrinthSearch(query,kind,signal){
 }
 const labels={addon:'Addon',mod:'Mod',resourcepack:'Textura',shader:'Shader',modpack:'Modpack',datapack:'Datapack',plugin:'Plugin','mc-mods':'Mod','texture-packs':'Textura',textures:'Textura',addons:'Addon',scripts:'Script',worlds:'Mapa',maps:'Mapa',skins:'Skin',shaders:'Shader','bukkit-plugins':'Plugin','data-packs':'Datapack',modpacks:'Modpack'};
 export function formatMinecraftRow(row,index){
- return (index+1)+'. *'+row.title+'*\n🧱 Edição: '+row.edition+'\n📦 Tipo: '+(labels[row.type]||row.type)+'\n🎮 Versões do Minecraft: '+(row.versions.length?row.versions.join(', '):'Não confirmadas — confira na página')+(row.loaders?'\n⚙️ Loader: '+row.loaders:'')+'\n📝 '+(row.description||'Descrição não disponível; consulte o projeto.')+'\n🌐 '+row.source+'\n🔗 '+row.url;
+ return (index+1)+'. *'+row.title+'*\n🧱 Edição: '+row.edition+'\n📦 Tipo: '+(labels[row.type]||row.type)+'\n🎮 Versões do Minecraft: '+(row.versions.length?row.versions.join(', '):'Não confirmadas — confira na página')+(row.release?'\n📁 Arquivo recente: '+row.release:'')+(row.loaders?'\n⚙️ Loader: '+row.loaders:'')+'\n📝 '+(row.description||'Descrição não disponível; consulte o projeto.')+'\n🌐 '+row.source+'\n🔗 '+row.url;
 }
 const pending=new Set();
 const definitions=[
