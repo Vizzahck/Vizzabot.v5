@@ -37,9 +37,9 @@ function matches(title,q){
  const a=norm(title),terms=norm(q).split(/[^\p{L}\p{N}]+/u).filter(Boolean);
  return terms.length>0&&terms.every(t=>a.includes(t));
 }
-async function fetchText(url,signal,limit=5*1024*1024){
+async function fetchText(url,signal,limit=5*1024*1024,extraHeaders={}){
  const timeout=AbortSignal.timeout(12000);
- const res=await fetch(url,{signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error',headers:{'User-Agent':USER_AGENT,Accept:'application/json,text/html;q=0.9'}});
+ const res=await fetch(url,{signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error',headers:{'User-Agent':USER_AGENT,Accept:'application/json,text/html;q=0.9',...extraHeaders}});
  if(!res.ok||!res.body)throw Error('HTTP '+res.status);
  if(Number(res.headers.get('content-length'))>limit){await res.body.cancel();throw Error('Resposta grande');}
  const reader=res.body.getReader(),chunks=[];let n=0;
@@ -150,6 +150,52 @@ async function publicSearch(source,query,kind,edition,signal){
  }
  return {rows,search,limited:blocked||!rows.length};
 }
+
+let bedrockGameId;
+async function cfJson(path,signal){
+ const key=process.env.CURSEFORGE_API_KEY?.trim();
+ if(!key)throw Error('API não configurada');
+ return JSON.parse(await fetchText('https://api.curseforge.com/v1/'+path,signal,2*1024*1024,{'x-api-key':key,Accept:'application/json'}));
+}
+async function cfGameId(edition,signal){
+ if(edition==='java')return 432;
+ if(bedrockGameId)return bedrockGameId;
+ const configured=Number(process.env.CURSEFORGE_BEDROCK_GAME_ID);
+ if(Number.isSafeInteger(configured)&&configured>0)return configured;
+ for(let index=0;index<200;index+=50){
+  const page=await cfJson('games?'+new URLSearchParams({index:String(index),pageSize:'50'}),signal);
+  const games=Array.isArray(page.data)?page.data:[];
+  const game=games.find(x=>x.slug==='minecraft-bedrock'||norm(x.name)==='minecraft bedrock');
+  if(Number.isSafeInteger(game?.id)&&game.id>0){bedrockGameId=game.id;return game.id;}
+  if(games.length<50)break;
+ }
+ throw Error('Edição Bedrock não localizada na API');
+}
+async function curseforgeSearch(query,kind,edition,signal){
+ if(process.env.CURSEFORGE_API_KEY?.trim()){
+  try{
+   const id=await cfGameId(edition,signal);
+   const params=new URLSearchParams({gameId:String(id),searchFilter:query.q,pageSize:'30',sortField:'1',sortOrder:'desc'});
+   if(query.version)params.set('gameVersion',query.version);
+   const data=await cfJson('mods/search?'+params,signal);
+   const rows=[];
+   for(const item of Array.isArray(data.data)?data.data:[]){
+    const url=projectLink(item.links?.websiteUrl,'CurseForge');
+    if(!url||!url.includes(edition==='bedrock'?'/minecraft-bedrock/':'/minecraft/')||!classAllowed(url,kind))continue;
+    const versions=versionList([...(item.latestFilesIndexes||[]).map(f=>f.gameVersion),...(item.latestFiles||[]).flatMap(f=>f.gameVersions||[])]);
+    if(query.version&&!versions.includes(query.version))continue;
+    const type=url.split('/')[4],title=clean(item.name).slice(0,150),description=clean(item.summary).slice(0,360);
+    if(kind==='shader'&&edition==='bedrock'&&!/shader|render|visual/i.test(title+' '+description))continue;
+    if(!title)continue;
+    rows.push({source:'CurseForge',title,edition:edition==='bedrock'?'Bedrock':'Java',type,description,versions,url});
+    if(rows.length>=3)break;
+   }
+   if(rows.length)return {rows,search:cfSearchUrl(edition,query.q,kind,query.version),limited:false};
+  }catch{signal?.throwIfAborted();}
+ }
+ return publicSearch('CurseForge',query,kind,edition,signal);
+}
+
 async function modrinthSearch(query,kind,signal){
  const facets=[];
  if(TYPES[kind].modrinth)facets.push(['project_type:'+TYPES[kind].modrinth]);
@@ -198,9 +244,10 @@ export const minecraftCommands=definitions.map(([name,aliases,kind,source])=>({
    const tasks=[];
    const bedrock=query.edition!=='java',java=query.edition!=='bedrock';
    if(bedrock&&(source==='all'||source==='MCPEDL')&&(kind==='all'||TYPES[kind].mcp))tasks.push(['MCPEDL',publicSearch('MCPEDL',query,kind,'bedrock',ctx.signal)]);
-   if(bedrock&&(source==='all'||source==='CurseForge')&&(kind==='all'||TYPES[kind].bedrock.length))tasks.push(['CurseForge Bedrock',publicSearch('CurseForge',query,kind,'bedrock',ctx.signal)]);
-   if(java&&(source==='all'||source==='CurseForge')&&(kind==='all'||TYPES[kind].java.length))tasks.push(['CurseForge Java',publicSearch('CurseForge',query,kind,'java',ctx.signal)]);
+   if(bedrock&&(source==='all'||source==='CurseForge')&&(kind==='all'||TYPES[kind].bedrock.length))tasks.push(['CurseForge Bedrock',curseforgeSearch(query,kind,'bedrock',ctx.signal)]);
+   if(java&&(source==='all'||source==='CurseForge')&&(kind==='all'||TYPES[kind].java.length))tasks.push(['CurseForge Java',curseforgeSearch(query,kind,'java',ctx.signal)]);
    if(java&&(source==='all'||source==='Modrinth')&&(kind==='all'||TYPES[kind].modrinth))tasks.push(['Modrinth',modrinthSearch(query,kind,ctx.signal)]);
+   if(!tasks.length){ctx.progress?.failure('ℹ️ Categoria não disponível nessa edição.');return ctx.reply('Não há plataformas configuradas para essa categoria e edição. Use '+ctx.config.prefix+'buscarmc para uma pesquisa geral.');}
    const results=await Promise.allSettled(tasks.map(t=>t[1]));
    ctx.signal?.throwIfAborted();
    const groups=results.map((r,i)=>r.status==='fulfilled'?{name:tasks[i][0],...r.value}:{name:tasks[i][0],rows:[],limited:true,search:''});
