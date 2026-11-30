@@ -1,5 +1,6 @@
 import { sendMenu } from './menu-layout.js';
 const menus = [
+  { name: 'menuminecraft', aliases: ['menumc','menuaddons','menuaddon'], category: 'Minecraft', title: '🧱 MINECRAFT' },
   { name: 'menugeral', aliases: ['menuprincipal'], category: 'Geral', title: '🌐 GERAL' },
   { name: 'menuferramentas', aliases: ['ferramentas'], category: 'Ferramentas', title: '🧰 FERRAMENTAS' },
   { name: 'menuadm', aliases: ['menuadmin'], category: 'Administração', title: '🛡️ ADMINISTRAÇÃO' },
