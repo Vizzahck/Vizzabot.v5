@@ -1,4 +1,4 @@
-import makeWASocket, { DisconnectReason, useMultiFileAuthState } from '@whiskeysockets/baileys';
+import makeWASocket, { DisconnectReason, useMultiFileAuthState, fetchLatestWaWebVersion } from '@whiskeysockets/baileys';
 import P from 'pino';
 import { terminalStream, terminalBanner } from './core/terminal.js';
 import { askPairingNumber, formatPairingCode } from './core/pairing.js';
@@ -47,7 +47,10 @@ async function connect() {
     pairingNumber = await askPairingNumber();
     console.log('Número de pareamento: ' + pairingNumber.slice(0, 4) + '*****' + pairingNumber.slice(-2));
   }
-  const sock = makeWASocket({ auth: state, logger, markOnlineOnConnect: false, connectTimeoutMs: 60000, defaultQueryTimeoutMs: 90000, keepAliveIntervalMs: 25000, retryRequestDelayMs: 500, maxMsgRetryCount: 5, getMessage: async key => messageCache.get((key.remoteJid||'')+':'+(key.id||'')) });
+  const liveVersion = await fetchLatestWaWebVersion({ timeout: 15000 }).catch(() => null);
+  const version = liveVersion?.isLatest && Array.isArray(liveVersion.version) && liveVersion.version.length === 3 ? liveVersion.version : undefined;
+  console.log('Versão WhatsApp Web: ' + (version ? version.join('.') : 'padrão do Baileys'));
+  const sock = makeWASocket({ ...(version ? { version } : {}), auth: state, logger, markOnlineOnConnect: false, connectTimeoutMs: 60000, defaultQueryTimeoutMs: 90000, keepAliveIntervalMs: 25000, retryRequestDelayMs: 500, maxMsgRetryCount: 5, getMessage: async key => messageCache.get((key.remoteJid||'')+':'+(key.id||'')) });
   currentSocket = sock;
   reportControlState('connecting',sock);
   const sentIds = trackOutgoingMessages(sock);
