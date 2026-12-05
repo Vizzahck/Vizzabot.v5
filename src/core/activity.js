@@ -13,3 +13,14 @@ export function messageKind(message = {}) {
   if (m.conversation || m.extendedTextMessage) return 'text';
   return 'other';
 }
+
+/** WhatsApp messageTimestamp is Unix seconds (number, bigint or protobuf Long). */
+export function messageSentAt(message) {
+  try {
+    const value=message?.messageTimestamp;
+    if(value==null)return null;
+    const seconds=Number(typeof value==='object'?value.toString():value);
+    if(!Number.isSafeInteger(seconds)||seconds<=0||seconds>253402300799)return null;
+    return seconds*1000;
+  } catch {return null;}
+}

@@ -8,7 +8,7 @@ import { moderateMessage } from './moderation.js';
 import { createRateLimiter } from './rate-limit.js';
 import { isBotGenerated } from './outgoing.js';
 import { simiReply } from './simi.js';
-import { activity, chatKind, messageKind } from './activity.js';
+import { activity, chatKind, messageKind, messageSentAt } from './activity.js';
 const limiter = createRateLimiter({ windowMs: 5000, max: 4 });
 export async function handleMessage(sock, msg, registry, config, logger, store, sentIds = new Set()) {
   if (!msg?.message || msg.key?.remoteJid === 'status@broadcast' || isBotGenerated(msg, sentIds)) return;
@@ -16,7 +16,7 @@ export async function handleMessage(sock, msg, registry, config, logger, store, 
   if (!chat || chat.endsWith('@newsletter')) return;
   const group = chat.endsWith('@g.us');
   if ((group && !config.allowGroups) || (!group && !config.allowPrivate)) return;
-  if (config.activityMonitor) activity(logger, 'received', { chatType: chatKind(chat), messageType: messageKind(msg.message), own: !!msg.key.fromMe });
+  if (config.activityMonitor) activity(logger, 'received', { chatType: chatKind(chat), messageType: messageKind(msg.message), sentAt: messageSentAt(msg), own: !!msg.key.fromMe });
   if(group&&!msg.key.fromMe&&msg.key.participant){
     store.db.exec('CREATE TABLE IF NOT EXISTS group_activity (jid TEXT NOT NULL,member TEXT NOT NULL,messages INTEGER NOT NULL DEFAULT 0,commands INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(jid,member))');
     const isCommand=Number(!!parseCommand(extractText(msg.message),config.prefix));
